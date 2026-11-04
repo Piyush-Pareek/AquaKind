@@ -10,10 +10,27 @@ enum FishSkin {
     /// Pixels per drawing unit: the 270 × 230 box becomes 1080 × 920.
     static let pixelScale: CGFloat = 4
 
+    /// The same painting is often shown in two places (tank, mirror, viewer),
+    /// so finished skins are kept for a while instead of drawn again.
+    private static var cache: [Int: CGImage] = [:]
+
+    static func key(for fish: Fish, sad: Bool, scale: CGFloat) -> Int {
+        var hasher = Hasher()
+        hasher.combine(fish.paint)
+        hasher.combine(fish.strokes)
+        hasher.combine(fish.hasOutline)
+        hasher.combine(sad)
+        hasher.combine(scale)
+        return hasher.finalize()
+    }
+
     /// Renders the fish's colours, brush strokes and outline (no face) into
     /// the drawing box. The model's UV map is that same box, so every colour
     /// lands where the child put it.
-    static func image(for fish: Fish, sad: Bool) -> CGImage? {
+    static func image(for fish: Fish, sad: Bool, scale: CGFloat = pixelScale) -> CGImage? {
+        let key = key(for: fish, sad: sad, scale: scale)
+        if let hit = cache[key] { return hit }
+
         let box = BubblesFishView.box
         let content = ZStack {
             // Anything just outside the outline reads as outline on the 3D edge.
@@ -23,8 +40,12 @@ enum FishSkin {
         }
         .frame(width: box.width, height: box.height)
         let renderer = ImageRenderer(content: content)
-        renderer.scale = pixelScale
-        return renderer.cgImage
+        renderer.scale = scale
+        let image = renderer.cgImage
+
+        if cache.count > 8 { cache.removeAll() }
+        cache[key] = image
+        return image
     }
 }
 
@@ -137,7 +158,11 @@ final class Fish3DStage {
     private var facingLeft = false
     private var lastSpin = Date.distantPast
     private var spinTask: Task<Void, Never>?
-
+    private var turntableTask: Task<Void, Never>?
+    private var skinTask: Task<Void, Never>?
+    private var applyTask: Task<Void, Never>?
+    /// Pixels per drawing unit for this fish's skin. The mirror is tiny, so it uses fewer.
+    var skinScale: CGFloat = FishSkin.pixelScale
     /// Meshes that wear the painting. Eyes, pupils and mouth keep their own colours.
     private static let skinParts: Set<String> = ["Fish_Body", "Fish_Tail", "Fish_FinTop", "Fish_FinBottom", "Fish_FinSide"]
 
@@ -200,40 +225,48 @@ final class Fish3DStage {
     // MARK: Skin
 
     func setSkin(for fish: Fish, sad: Bool) {
-        var hasher = Hasher()
-        hasher.combine(fish.paint)
-        hasher.combine(fish.strokes)
-        hasher.combine(fish.hasOutline)
-        hasher.combine(sad)
-        let key = hasher.finalize()
+        let key = FishSkin.key(for: fish, sad: sad, scale: skinScale)
         guard key != skinKey else { return }
+        let firstSkin = skinKey == nil
         skinKey = key
-        guard let image = FishSkin.image(for: fish, sad: sad) else { return }
-        if fishEntity == nil {
-            pendingSkin = image
-        } else {
-            apply(image)
+        skinTask?.cancel()
+        let scale = skinScale
+        skinTask = Task { [weak self] in
+            // While colours are still changing, wait a moment, so a burst of
+            // strokes paints the 3D fish once instead of many times.
+            if !firstSkin { try? await Task.sleep(for: .milliseconds(120)) }
+            guard let self, !Task.isCancelled,
+                  let image = FishSkin.image(for: fish, sad: sad, scale: scale) else { return }
+            if self.fishEntity == nil {
+                self.pendingSkin = image
+            } else {
+                self.apply(image)
+            }
         }
     }
 
     private func apply(_ image: CGImage) {
-        guard let fishEntity,
-              let texture = try? TextureResource(image: image, options: .init(semantic: .color)) else { return }
-        var skin = PhysicallyBasedMaterial()
-        skin.baseColor = .init(texture: .init(texture))
-        skin.roughness = .init(floatLiteral: 0.55)
-        skin.metallic = .init(floatLiteral: 0)
-        // RealityKit merges the skinned parts into one mesh ("Fish_Rig").
-        // Swap only the material slot that the body, tail and fins use;
-        // eyes, pupils and mouth keep their own.
-        Self.visit(fishEntity) { entity in
-            guard var model = entity.components[ModelComponent.self] else { return }
-            let slots = Self.skinSlots(in: model.mesh)
-            guard !slots.isEmpty else { return }
-            for slot in slots where slot < model.materials.count {
-                model.materials[slot] = skin
+        applyTask?.cancel()
+        applyTask = Task { [weak self] in
+            // Building the texture off the main thread keeps painting smooth.
+            guard let texture = try? await TextureResource(image: image, options: .init(semantic: .color)),
+                  let self, !Task.isCancelled, let fishEntity = self.fishEntity else { return }
+            var skin = PhysicallyBasedMaterial()
+            skin.baseColor = .init(texture: .init(texture))
+            skin.roughness = .init(floatLiteral: 0.55)
+            skin.metallic = .init(floatLiteral: 0)
+            // RealityKit merges the skinned parts into one mesh ("Fish_Rig").
+            // Swap only the material slot that the body, tail and fins use;
+            // eyes, pupils and mouth keep their own.
+            Self.visit(fishEntity) { entity in
+                guard var model = entity.components[ModelComponent.self] else { return }
+                let slots = Self.skinSlots(in: model.mesh)
+                guard !slots.isEmpty else { return }
+                for slot in slots where slot < model.materials.count {
+                    model.materials[slot] = skin
+                }
+                entity.components.set(model)
             }
-            entity.components.set(model)
         }
     }
 
@@ -262,6 +295,22 @@ final class Fish3DStage {
                 self.sway.move(to: target, relativeTo: self.pivot, duration: 2.2, timingFunction: .easeInOut)
                 side = -side
                 try? await Task.sleep(for: .seconds(2.2))
+            }
+        }
+    }
+    /// Keeps turning all the way round, like a fish on a turntable
+    /// (the Magic mirror in Aqua Art). A quarter turn at a time, because
+    /// RealityKit always takes the short way round.
+    func startTurntable(secondsPerTurn: Double = 6) {
+        turntableTask?.cancel()
+        let quarter = secondsPerTurn / 4
+        turntableTask = Task { [weak self] in
+            var step: Float = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                step += 1
+                self.turn(to: step * .pi / 2, duration: quarter, timing: .linear)
+                try? await Task.sleep(for: .seconds(quarter))
             }
         }
     }

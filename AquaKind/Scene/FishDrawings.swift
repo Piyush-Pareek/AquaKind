@@ -7,8 +7,7 @@ import SwiftUI
 // MARK: - Bubbles (the hero fish)
 
 struct BubblesFishView: View {
-    enum Mood { case normal, giggle, sad }
-
+    enum Mood { case normal, giggle, sad, worried }
     /// What to draw. Aqua Art puts the live PencilKit canvas between the two:
     /// the fish (colours + dotted guide lines) underneath, and only the face on
     /// top, so the child's strokes always sit over the guide, like tracing.
@@ -28,7 +27,21 @@ struct BubblesFishView: View {
     /// Animates the tail wag. Pass a time value; 0 keeps the tail still.
     var time: Double = 0
     var layer: Layer = .full
+    /// Where the eyes look, in the fish's SVG coordinates (nil = straight ahead).
+    var lookAt: CGPoint? = nil
+    /// Eye closed for a blink.
+    var blink = false
+    /// A colour spreading out like ink in water (Aqua Art's Fill tool).
+    var splash: Splash? = nil
 
+    struct Splash: Equatable {
+        var part: FishPaint.Part
+        var color: UInt32
+        /// Where the finger tapped, in SVG coordinates.
+        var origin: CGPoint
+        /// 0 = just tapped, 1 = the part is fully covered.
+        var progress: Double
+    }
     /// The drawing spans x -165…105 and y -120…110 in SVG units.
     /// Brush strokes are stored in this same box, so the saved image lines up
     /// with the outline exactly (and later becomes the 3D fish's texture).
@@ -77,6 +90,7 @@ struct BubblesFishView: View {
         context.drawLayer { tail in
             tail.rotate(by: tailAngle, around: CGPoint(x: -80, y: 0))
             tail.fill(Self.tail, with: fill(.tail))
+            if let splash, splash.part == .tail { drawSplash(splash, in: &tail) }
             tail.drawLayer { l in
                 l.clip(to: Self.body, options: .inverse)
                 l.stroke(Self.tail, with: ink, style: line(for: .tail))
@@ -101,6 +115,7 @@ struct BubblesFishView: View {
             }
         }
         context.fill(Self.sideFin, with: fill(.sideFin))
+        if let splash, splash.part != .tail { drawSplash(splash, in: &context) }
         if paint.color(for: .body) != nil {
             context.fill(Path(ellipseIn: CGRect(x: 24, y: 6, width: 20, height: 20)), with: .color(Theme.blush.opacity(0.35)))
         }
@@ -120,6 +135,65 @@ struct BubblesFishView: View {
         // 5. Face always on top.
         if face { drawFace(in: &context) }
     }
+    /// The new colour grows from the tap as a wobbly blob, with droplets
+    /// racing ahead and a shiny ripple on its edge, kept inside the part.
+    private func drawSplash(_ splash: Splash, in context: inout GraphicsContext) {
+        let region = Self.splashRegion(for: splash.part, stripesPainted: paint.color(for: .stripe) != nil)
+        let p = splash.progress
+        let eased = 1 - pow(1 - p, 3)            // fast start, gentle finish
+        let radius = 260 * eased
+        let color = Color(hex: splash.color)
+        let o = splash.origin
+
+        context.drawLayer { layer in
+            layer.clip(to: region)
+
+            // The wobbly ink blob
+            var blob = Path()
+            let points = 56
+            for i in 0...points {
+                let a = Double(i) / Double(points) * 2 * .pi
+                let wobble = 1 + 0.07 * sin(a * 5 + p * 14) + 0.04 * sin(a * 9 - p * 9)
+                let r = radius * wobble
+                let point = CGPoint(x: o.x + cos(a) * r, y: o.y + sin(a) * r)
+                if i == 0 { blob.move(to: point) } else { blob.addLine(to: point) }
+            }
+            blob.closeSubpath()
+            layer.fill(blob, with: .color(color))
+
+            // A shiny ripple on the edge that fades as it spreads
+            layer.stroke(blob, with: .color(.white.opacity(0.45 * (1 - p))), lineWidth: 6)
+
+            // Little droplets racing ahead of the edge
+            for i in 0..<12 {
+                let a = Double(i) * 0.53 + 0.4
+                let ahead = radius * (1.06 + 0.1 * sin(Double(i) * 1.7))
+                let size = 7 * (1 - p) + 2
+                let drop = CGRect(x: o.x + cos(a) * ahead - size / 2, y: o.y + sin(a) * ahead - size / 2,
+                                  width: size, height: size)
+                layer.fill(Path(ellipseIn: drop), with: .color(color))
+            }
+        }
+    }
+
+    /// Exactly the area a part covers, so a splash never spills onto
+    /// another part (or over the stripes and side fin sitting on the body).
+    static func splashRegion(for part: FishPaint.Part, stripesPainted: Bool) -> Path {
+        let stripes = Path(stripeA).union(Path(stripeB))
+        switch part {
+        case .tail:
+            return tail.subtracting(body)
+        case .fins:
+            return topFin.union(bottomFin).subtracting(body)
+        case .body:
+            let bodyOnly = body.subtracting(sideFin)
+            return stripesPainted ? bodyOnly.subtracting(stripes) : bodyOnly
+        case .stripe:
+            return stripes.intersection(body).subtracting(sideFin)
+        case .sideFin:
+            return sideFin
+        }
+    }
 
     private func drawOutlines(in context: inout GraphicsContext) {
         let ink = GraphicsContext.Shading.color(Theme.ink)
@@ -135,24 +209,59 @@ struct BubblesFishView: View {
 
     private func drawFace(in context: inout GraphicsContext) {
         let ink = Theme.ink
+        let eyeCentre = CGPoint(x: 45, y: -18)
         let eye = Path(ellipseIn: CGRect(x: 24, y: -39, width: 42, height: 42))
         context.fill(eye, with: .color(.white))
         context.stroke(eye, with: .color(ink), lineWidth: Theme.outline)
+
         if mood == .giggle {
             // Happy closed eye: ^
             var arc = Path()
             arc.move(to: CGPoint(x: 34, y: -12))
             arc.addQuadCurve(to: CGPoint(x: 58, y: -12), control: CGPoint(x: 46, y: -30))
             context.stroke(arc, with: .color(ink), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+        } else if blink {
+            // Blink: a closed lid
+            var lid = Path()
+            lid.move(to: CGPoint(x: 31, y: -16))
+            lid.addQuadCurve(to: CGPoint(x: 59, y: -16), control: CGPoint(x: 45, y: -9))
+            context.stroke(lid, with: .color(ink), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+        } else {
+            // The pupil looks towards `lookAt`, but never leaves the eye.
+            var offset = CGPoint(x: 5, y: 2)
+            if let lookAt {
+                let dx = lookAt.x - eyeCentre.x, dy = lookAt.y - eyeCentre.y
+                let distance = max(1, hypot(dx, dy))
+                let reach = min(9, distance / 5)
+                offset = CGPoint(x: dx / distance * reach, y: dy / distance * reach)
+            }
+            let pupil = CGPoint(x: eyeCentre.x + offset.x, y: eyeCentre.y + offset.y)
+            context.fill(Path(ellipseIn: CGRect(x: pupil.x - 10, y: pupil.y - 10, width: 20, height: 20)), with: .color(ink))
+            context.fill(Path(ellipseIn: CGRect(x: pupil.x, y: pupil.y - 9, width: 8, height: 8)), with: .color(.white))
+        }
 
+        if mood == .worried {
+            // A worried eyebrow
+            var brow = Path()
+            brow.move(to: CGPoint(x: 27, y: -50))
+            brow.addLine(to: CGPoint(x: 58, y: -45))
+            context.stroke(brow, with: .color(ink), style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+        }
+
+        // Mouth
+        switch mood {
+        case .giggle:
             var smile = Path()
             smile.move(to: CGPoint(x: 56, y: 24))
             smile.addQuadCurve(to: CGPoint(x: 82, y: 24), control: CGPoint(x: 69, y: 44))
             smile.closeSubpath()
             context.fill(smile, with: .color(ink))
-        } else {
-            context.fill(Path(ellipseIn: CGRect(x: 40, y: -26, width: 20, height: 20)), with: .color(ink))
-            context.fill(Path(ellipseIn: CGRect(x: 50, y: -25, width: 8, height: 8)), with: .color(.white))
+        case .worried, .sad:
+            var frown = Path()
+            frown.move(to: CGPoint(x: 60, y: 34))
+            frown.addQuadCurve(to: CGPoint(x: 78, y: 32), control: CGPoint(x: 69, y: 24))
+            context.stroke(frown, with: .color(ink), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+        case .normal:
             context.fill(Path(ellipseIn: CGRect(x: 61, y: 22, width: 14, height: 16)), with: .color(ink))
         }
     }

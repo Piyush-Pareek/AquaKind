@@ -62,9 +62,21 @@ extension View {
 struct SpeechBubble: View {
     let text: String
     var fontSize: CGFloat = 24
+    /// Typewriter effect: how many characters show. The rest keep their
+    /// space (drawn invisible), so the bubble doesn't jump around.
+    var visibleCount: Int? = nil
+
+    private var shownText: AttributedString {
+        var shown = AttributedString(text)
+        if let visibleCount, visibleCount < text.count {
+            let cut = shown.index(shown.startIndex, offsetByCharacters: max(0, visibleCount))
+            shown[cut...].foregroundColor = .clear
+        }
+        return shown
+    }
 
     var body: some View {
-        Text(text)
+        Text(shownText)
             .font(Theme.font(fontSize))
             .foregroundStyle(Theme.ink)
             .multilineTextAlignment(.leading)

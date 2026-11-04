@@ -12,8 +12,10 @@ struct PaintCanvas: UIViewRepresentable {
     /// 3D texture); PencilKit renders it sharp at this zoom.
     var zoom: CGFloat = 1
     /// Called after each stroke with the drawing from *before* it, for Undo.
+    /// Where the finger or Pencil is while drawing (canvas points), nil when lifted.
+    var onTouch: (CGPoint?) -> Void = { _ in }
+    /// Called after each stroke with the drawing from *before* it, for Undo.
     var onStroke: (PKDrawing) -> Void
-
     func makeUIView(context: Context) -> PKCanvasView {
         let canvas = PKCanvasView()
         canvas.backgroundColor = .clear
@@ -26,6 +28,7 @@ struct PaintCanvas: UIViewRepresentable {
         canvas.drawing = drawing
         canvas.tool = tool
         canvas.delegate = context.coordinator
+        canvas.drawingGestureRecognizer.addTarget(context.coordinator, action: #selector(Coordinator.followTouch(_:)))
         applyZoom(to: canvas)
         return canvas
     }
@@ -57,7 +60,14 @@ struct PaintCanvas: UIViewRepresentable {
         var isUpdatingFromSwiftUI = false
 
         init(parent: PaintCanvas) { self.parent = parent }
-
+        
+        /// Lets Bubbles' eyes follow the pen while the child draws.
+        @objc func followTouch(_ gesture: UIGestureRecognizer) {
+            switch gesture.state {
+            case .began, .changed: parent.onTouch(gesture.location(in: gesture.view))
+            default: parent.onTouch(nil)
+            }
+        }
         func canvasViewDrawingDidChange(_ canvas: PKCanvasView) {
             guard !isUpdatingFromSwiftUI, canvas.drawing != parent.drawing else { return }
             let before = parent.drawing

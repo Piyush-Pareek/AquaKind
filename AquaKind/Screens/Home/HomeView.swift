@@ -118,7 +118,8 @@ struct HomeView: View {
 
         // Bubbles in 3D, wearing the child's painting and playing the Blender
         // swim animation. Turning and spinning happen in 3D.
-        if let fish {
+        // Only render the tank's 3D fish while you can actually see it.
+        if let fish, !showAquaArt, !show3D {
             Fish3DView(fish: fish, scale: s, facingLeft: facingLeft, sad: mood == .sad, spin: celebrateStart)
                 .rotationEffect(.degrees(wiggle))
                 .position(size.fromDesign(anchor.x + sin(t * 2 * .pi / 9) * 20, anchor.y + sin(t * 2 * .pi / 3) * 6 + hop))
