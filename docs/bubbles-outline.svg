@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Bubbles' exact outline, the same paths the iPad app draws (FishDrawings.swift).
+  viewBox = the fish's drawing box: x -165…105, y -120…110 (y points DOWN).
+  This box is also the 3D fish's UV space: the child's painting fills it exactly.
+  1 unit = 1 mm when modelling in Blender (fish ≈ 270 mm long).
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-165 -120 270 230" width="1080" height="920">
+  <rect x="-165" y="-120" width="270" height="230" fill="#ffffff"/>
+  <g fill="none" stroke="#0B3954" stroke-width="2" stroke-linejoin="round">
+    <path id="tail" d="M-80 0 C-110 -20 -140 -62 -160 -58 C-150 -20 -150 20 -160 58 C-140 62 -110 20 -80 0 Z"/>
+    <path id="fin-top" d="M-44 -58 C-24 -118 30 -112 46 -60 Z"/>
+    <path id="fin-bottom" d="M-14 60 Q6 104 40 62 Z"/>
+    <ellipse id="body" cx="0" cy="0" rx="95" ry="70"/>
+    <path id="fin-side" d="M6 18 C-14 22 -32 36 -40 50 C-18 52 0 42 6 18 Z"/>
+    <circle id="eye" cx="45" cy="-18" r="21"/>
+    <ellipse id="mouth" cx="68" cy="30" rx="7" ry="8"/>
+  </g>
+  <g stroke="#E0A800" stroke-width="0.8" stroke-dasharray="3 3" fill="none">
+    <rect id="stripe-a" x="-52" y="-80" width="24" height="160"/>
+    <rect id="stripe-b" x="-12" y="-80" width="18" height="160"/>
+  </g>
+  <circle cx="0" cy="0" r="2.5" fill="#C9372C"/>
+</svg>
